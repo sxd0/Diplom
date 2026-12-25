@@ -1,0 +1,66 @@
+name: careerflow
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-careerflow}
+      POSTGRES_USER: ${POSTGRES_USER:-careerflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-careerflow_dev_only}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-15432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  api:
+    build: ./Backend
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    environment: &app_environment
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-careerflow}:${POSTGRES_PASSWORD:-careerflow_dev_only}@db:5432/${POSTGRES_DB:-careerflow}
+      ANALYSIS_PROVIDER: ${ANALYSIS_PROVIDER:-stub}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+      DEEPSEEK_TIMEOUT: ${DEEPSEEK_TIMEOUT:-60}
+      AI_DAILY_TOKEN_LIMIT: ${AI_DAILY_TOKEN_LIMIT:-30000}
+      AI_MAX_INPUT_CHARS: ${AI_MAX_INPUT_CHARS:-16000}
+      AI_MAX_OUTPUT_TOKENS: ${AI_MAX_OUTPUT_TOKENS:-1200}
+      JWT_SECRET: ${JWT_SECRET:?Run make init and configure JWT_SECRET}
+      JWT_ISSUER: ${JWT_ISSUER:-careerflow}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-careerflow-web}
+      JWT_TTL_MINUTES: ${JWT_TTL_MINUTES:-60}
+      RUN_WORKER: "false"
+      SEED_DEMO: ${SEED_DEMO:-true}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  worker:
+    build: ./Backend
+    command: ["python", "-m", "app.infrastructure.worker"]
+    environment:
+      <<: *app_environment
+      SEED_DEMO: "false"
+    depends_on:
+      api:
+        condition: service_healthy
+  web:
+    build: ./Frontend
+    ports:
+      - "127.0.0.1:${WEB_PORT:-5173}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+volumes:
+  postgres_data:
