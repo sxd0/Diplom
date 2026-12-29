@@ -18,6 +18,7 @@ def environment(tmp_path, monkeypatch):
         settings, "jwt_secret", "careerflow-test-only-signing-secret-with-at-least-32-bytes"
     )
     monkeypatch.setattr(settings, "seed_demo", False)
+    monkeypatch.setattr(settings, "hh_enabled", False)
     test_url = os.environ.get("TEST_DATABASE_URL")
     if test_url and not test_url.rsplit("/", 1)[-1].endswith("_test"):
         raise ValueError("TEST_DATABASE_URL должен указывать на отдельную БД с окончанием _test")

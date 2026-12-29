@@ -48,6 +48,8 @@ def process_one(factory=SessionFactory, provider=None) -> bool:
         session.commit()
     gateway = provider or get_provider(settings)
     try:
+        if getattr(gateway, "billable", False) and not payload.get("external_consent_at"):
+            raise ValueError("External processing consent is missing")
         if (
             payload.get("provider_signature")
             and provider_signature(gateway, settings) != payload["provider_signature"]
@@ -57,8 +59,8 @@ def process_one(factory=SessionFactory, provider=None) -> bool:
             payload["resume_snapshot"], payload["vacancy_snapshot"]
         )
         status, error = "completed", None
-    except Exception:
-        logger.exception("Analysis %s failed", record_id)
+    except Exception as exc:
+        logger.warning("Analysis %s failed (%s)", record_id, type(exc).__name__)
         result, status, error = (
             None,
             "failed",
@@ -93,8 +95,8 @@ def loop(stop=None):
     while stop is None or not stop.is_set():
         try:
             worked = process_one()
-        except Exception:
-            logger.exception("Queue poll failed")
+        except Exception as exc:
+            logger.warning("Queue poll failed (%s)", type(exc).__name__)
             worked = False
         if not worked:
             if stop:

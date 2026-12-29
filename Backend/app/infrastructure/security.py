@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 import secrets
 from datetime import UTC, datetime, timedelta
 
@@ -64,3 +65,43 @@ class JWTTokenCodec:
             return claims["sub"]
         except jwt.InvalidTokenError as exc:
             raise AuthenticationError("Время входа истекло. Войдите снова.") from exc
+
+
+class VacancyProof:
+    def __init__(self, config=settings):
+        self.config = config
+
+    def issue(self, fields):
+        return jwt.encode(
+            {
+                "digest": self._digest(fields),
+                "type": "hh-preview",
+                "iss": self.config.jwt_issuer,
+                "aud": self.config.jwt_audience,
+                "exp": datetime.now(UTC) + timedelta(minutes=15),
+            },
+            self.config.jwt_secret,
+            algorithm="HS256",
+        )
+
+    def verify(self, fields, token):
+        try:
+            claims = jwt.decode(
+                token,
+                self.config.jwt_secret,
+                algorithms=["HS256"],
+                issuer=self.config.jwt_issuer,
+                audience=self.config.jwt_audience,
+                options={"require": ["digest", "type", "iss", "aud", "exp"]},
+            )
+            return claims["type"] == "hh-preview" and hmac.compare_digest(
+                claims["digest"], self._digest(fields)
+            )
+        except (jwt.InvalidTokenError, TypeError):
+            return False
+
+    @staticmethod
+    def _digest(fields):
+        return hashlib.sha256(
+            json.dumps(fields, ensure_ascii=False, sort_keys=True).encode()
+        ).hexdigest()

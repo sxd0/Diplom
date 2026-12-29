@@ -6,6 +6,7 @@ from sqlalchemy import select
 from app.application.services import CareerService
 from app.infrastructure.database import SessionFactory, SQLUnitOfWork, UserRow
 from app.infrastructure.security import password_hash
+from app.infrastructure.settings import settings
 
 DEMO_CONTENT = {
     "name": "Александр Смирнов",
@@ -95,9 +96,15 @@ def seed():
             status = ["interview", "applied", "saved"][index]
             next_at = (datetime.now(UTC) + timedelta(days=index + 1)).isoformat()
             service.update_application(
-                user.id, application.id, {"status": status, "next_action_at": next_at}
+                user.id,
+                application.id,
+                {
+                    "status": status,
+                    "next_action_at": next_at,
+                    "expected_revision": application.row_revision,
+                },
             )
-            if index == 0:
+            if index == 0 and settings.analysis_provider in {"stub", "demo"}:
                 service.enqueue_analysis(user.id, resume.data["current_version_id"], vacancy.id)
 
 

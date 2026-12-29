@@ -7,15 +7,32 @@ import {
   Trash2,
   ExternalLink,
 } from "lucide-vue-next";
-import { state, api, download, notify } from "../api";
+import { clearResumeDrafts } from "../drafts";
+import { state, api, patch, download, notify } from "../api";
 import Modal from "../components/Modal.vue";
 const deleting = ref(false),
   confirm = ref(""),
-  busy = ref(false);
+  busy = ref(false),
+  profileName = ref(state.user.name),
+  profileBusy = ref(false),
+  profileError = ref("");
+async function saveProfile() {
+  profileBusy.value = true;
+  profileError.value = "";
+  try {
+    state.user = await patch("/auth/me", { name: profileName.value.trim() });
+    notify("Имя профиля изменено");
+  } catch (e) {
+    profileError.value = (e as Error).message;
+  } finally {
+    profileBusy.value = false;
+  }
+}
 async function remove() {
   busy.value = true;
   try {
     await api("/account", { method: "DELETE" });
+    clearResumeDrafts();
     state.user = null;
     deleting.value = false;
     notify("Аккаунт и его данные удалены");
@@ -45,6 +62,25 @@ async function remove() {
         </div>
         <ShieldCheck :size="22" />
       </div>
+      <form @submit.prevent="saveProfile">
+        <label
+          >Имя профиля<input
+            v-model="profileName"
+            required
+            minlength="2"
+            maxlength="150"
+            autocomplete="name"
+        /></label>
+        <p v-if="profileError" class="error-text" role="alert">
+          {{ profileError }}
+        </p>
+        <button
+          class="btn secondary"
+          :disabled="profileBusy || profileName.trim() === state.user.name"
+        >
+          {{ profileBusy ? "Сохраняем…" : "Сохранить имя" }}
+        </button>
+      </form>
       <p>
         Резюме, вакансии и отклики связаны с вашим аккаунтом. Вы можете скачать
         сохранённые сведения или удалить их вместе с аккаунтом.

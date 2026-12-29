@@ -56,6 +56,8 @@ class User:
     email: str
     name: str
     password_hash: str
+    hh_agreement_at: str | None = None
+    hh_agreement_version: str | None = None
 
 
 class Resume(Record):
@@ -140,3 +142,24 @@ def audit_resume(content: dict) -> list[dict]:
             "passed": bool(content.get("skills")),
         },
     ]
+
+
+class ExternalServiceUnavailable(DomainError):
+    pass
+
+
+class ExternalRateLimit(DomainError):
+    def __init__(self, message: str, retry_after: int):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class IntegrationNotConfigured(DomainError):
+    pass
+
+
+@dataclass(frozen=True)
+class VacancyPreview:
+    vacancy: dict[str, str]
+    source: dict[str, str]
+    warnings: list[str]

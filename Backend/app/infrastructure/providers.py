@@ -4,7 +4,7 @@ import json
 import re
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.entities import AnalysisResult, Evidence, Match, audit_resume, fact_text
 
@@ -76,6 +76,11 @@ class StubGateway:
     model = "dictionary-v1"
     prompt_version = "resume-analysis-v2"
     billable = False
+    last_usage = 0
+    request_started = False
+
+    def reservation(self, content: dict, vacancy: dict) -> int:
+        return 0
 
     def analyze(self, content: dict, vacancy: dict) -> AnalysisResult:
         text = vacancy["description"]
@@ -126,6 +131,7 @@ class StubGateway:
 
 
 class ModelMatch(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
     requirement: str = Field(min_length=1, max_length=350)
     vacancy_quote: str = Field(min_length=1, max_length=1000)
     fact_ids: list[str] = Field(default_factory=list, max_length=8)
@@ -133,10 +139,12 @@ class ModelMatch(BaseModel):
 
 
 class ModelReport(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
     matches: list[ModelMatch] = Field(max_length=20)
 
 
 class ModelSuggestion(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
     type: str = Field(pattern="^(summary|fact)$")
     fact_id: str | None = None
     fact_ids: list[str] = Field(min_length=1, max_length=8)
@@ -202,25 +210,33 @@ class DeepSeekGateway:
         )
 
     def analyze(self, content, vacancy):
+        self.request_started = False
+        self.last_usage = 0
         if not self.config.deepseek_api_key:
             raise ValueError("Не настроен ключ DeepSeek на сервере")
         self.reservation(content, vacancy)
         self.last_usage = 0
         with httpx.Client(timeout=self.config.deepseek_timeout) as client:
             self.request_started = True
-            response = client.post(
-                self.config.deepseek_base_url.rstrip("/") + "/chat/completions",
-                headers={"Authorization": "Bearer " + self.config.deepseek_api_key},
-                json={
-                    "model": self.model,
-                    "messages": self.messages(content, vacancy),
-                    "temperature": 0,
-                    "max_tokens": self.config.ai_max_output_tokens,
-                    "thinking": {"type": "disabled"},
-                    "response_format": {"type": "json_object"},
-                    "stream": False,
-                },
-            )
+            try:
+                response = client.post(
+                    self.config.deepseek_base_url.rstrip("/") + "/chat/completions",
+                    headers={"Authorization": "Bearer " + self.config.deepseek_api_key},
+                    json={
+                        "model": self.model,
+                        "messages": self.messages(content, vacancy),
+                        "temperature": 0,
+                        "max_tokens": self.config.ai_max_output_tokens,
+                        "thinking": {"type": "disabled"},
+                        "response_format": {"type": "json_object"},
+                        "stream": False,
+                    },
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+                self.request_started = False
+                raise
+            if 400 <= response.status_code < 500:
+                self.request_started = False
             response.raise_for_status()
             payload = response.json()
         self.last_usage = int(payload.get("usage", {}).get("total_tokens", 0))
@@ -246,7 +262,12 @@ class DeepSeekGateway:
                     evidence,
                 )
             )
+        targets = set()
         for i, item in enumerate(report.suggestions):
+            target = (item.type, item.fact_id if item.type == "fact" else None)
+            if target in targets:
+                warnings.append("Повторное предложение для одного раздела пропущено.")
+                continue
             if any(fid not in facts for fid in item.fact_ids):
                 warnings.append("Пропущено предложение с неизвестным источником.")
                 continue
@@ -262,6 +283,7 @@ class DeepSeekGateway:
             )
             if before == item.after:
                 continue
+            targets.add(target)
             suggestions.append(
                 {
                     "id": f"suggestion-{i + 1}",

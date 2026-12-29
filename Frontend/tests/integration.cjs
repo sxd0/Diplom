@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const { chromium } = require("playwright");
 const base = (process.env.FRONTEND_URL || "http://127.0.0.1:5173").replace(
   /\/$/,
@@ -36,6 +37,7 @@ const base = (process.env.FRONTEND_URL || "http://127.0.0.1:5173").replace(
       .click();
     await page.getByRole("link", { name: "Мои резюме", exact: true }).waitFor();
     registered = true;
+    await page.getByLabel("Тема оформления").selectOption("dark");
     await page.getByRole("link", { name: "Мои резюме", exact: true }).click();
     await page
       .getByRole("button", { name: "Новое резюме", exact: true })
@@ -73,6 +75,29 @@ const base = (process.env.FRONTEND_URL || "http://127.0.0.1:5173").replace(
       .waitFor();
     await page
       .getByLabel("О себе", { exact: true })
+      .fill("ЧЕРНОВИК ПОСЛЕ 401: Веду закупки и переговоры с поставщиками.");
+    await page.context().clearCookies();
+    await page
+      .getByRole("button", { name: "Сохранить версию", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Войти в пространство", exact: true })
+      .waitFor();
+    await page.getByLabel("Электронная почта").fill(email);
+    await page.getByLabel("Пароль", { exact: true }).fill("BrowserQA2026!safe");
+    await page
+      .getByRole("button", { name: "Войти в пространство", exact: true })
+      .click();
+    await page
+      .getByText(/Восстановлен несохранённый черновик этой вкладки/)
+      .waitFor();
+    assert.equal(
+      await page.getByLabel("О себе", { exact: true }).inputValue(),
+      "ЧЕРНОВИК ПОСЛЕ 401: Веду закупки и переговоры с поставщиками.",
+    );
+
+    await page
+      .getByLabel("О себе", { exact: true })
       .fill(
         "Веду закупки и переговоры с поставщиками. Контролирую договоры и сроки поставок.",
       );
@@ -85,6 +110,41 @@ const base = (process.env.FRONTEND_URL || "http://127.0.0.1:5173").replace(
     await page
       .getByText("Сохранена новая версия резюме", { exact: true })
       .waitFor();
+    const ownResumes = await page.request
+      .get(base + "/api/resumes")
+      .then((r) => r.json());
+    const head = await page.request
+      .get(base + "/api/resumes/" + ownResumes[0].id)
+      .then((r) => r.json());
+    for (const format of ["pdf", "docx"]) {
+      const exported = await page.request.get(
+        base + "/api/versions/" + head.current.id + "/export?format=" + format,
+      );
+      assert.ok(exported.ok());
+      await page.locator("input[type=file]").setInputFiles({
+        name: "own-resume." + format,
+        mimeType:
+          format === "pdf"
+            ? "application/pdf"
+            : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        buffer: await exported.body(),
+      });
+      const preview = page.getByRole("dialog", {
+        name: "Проверка полей документа",
+      });
+      await preview.getByLabel("Распознано: Имя и фамилия").waitFor();
+      assert.equal(
+        await preview.locator("input[type=checkbox]:checked").count(),
+        0,
+      );
+      await preview
+        .getByRole("button", { name: "Закрыть", exact: true })
+        .click();
+    }
+    fs.mkdirSync("/private/tmp/careerflow-fixes-qa", { recursive: true });
+    await page.screenshot({
+      path: "/private/tmp/careerflow-fixes-qa/dark-theme.png",
+    });
     await page.getByRole("button", { name: /История ·/ }).click();
     await page.getByRole("button", { name: "Сравнить версии" }).click();
     const comparison = page.getByRole("dialog", {
@@ -222,12 +282,25 @@ const base = (process.env.FRONTEND_URL || "http://127.0.0.1:5173").replace(
     );
     assert.deepEqual(errors, []);
     console.log(
-      "PASS live API: browser registration, resume edit/version/history/diff/guard, manual vacancy/application without AI, application status and immutable snapshot, free stub summary apply and immutable sources, rename, soft-delete preserves application document, no browser exceptions.",
+      "PASS live API: browser registration, 401 reauthentication restores draft, PDF/DOCX structured preview, resume edit/version/history/diff/guard, manual vacancy/application without AI, application status and immutable snapshot, free stub summary apply and immutable sources, rename, soft-delete preserves application document, no browser exceptions.",
     );
   } finally {
     if (registered) {
-      const cleanup = await page.request.delete(base + "/api/account");
-      assert.ok(cleanup.ok(), "Delete disposable test account");
+      let cleanup = await page.request.delete(base + "/api/account");
+      if (cleanup.status() === 401) {
+        await page.request.post(base + "/api/auth/login", {
+          data: { email, password: "BrowserQA2026!safe" },
+        });
+        cleanup = await page.request.delete(base + "/api/account");
+      }
+      if (!cleanup.ok()) {
+        console.error(
+          "Failed to remove disposable test account:",
+          email,
+          cleanup.status(),
+        );
+        process.exitCode = 1;
+      }
     }
     await browser.close();
   }

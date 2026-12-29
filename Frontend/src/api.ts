@@ -1,4 +1,5 @@
 import { reactive } from "vue";
+import { retainOwnerDrafts } from "./drafts";
 export const state = reactive({
   user: null as any,
   meta: null as any,
@@ -6,6 +7,19 @@ export const state = reactive({
   error: false,
   hasUnsavedChanges: false,
 });
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+export function authenticated(user: any) {
+  retainOwnerDrafts(user.id);
+  state.user = user;
+}
 let toastTimer: ReturnType<typeof setTimeout>;
 export function notify(message: string, error = false) {
   state.toast = message;
@@ -44,7 +58,7 @@ export async function api<T = any>(
         ? data.detail
         : "Проверьте заполнение полей";
     if (response.status === 401) state.user = null;
-    throw new Error(text);
+    throw new ApiError(text, response.status);
   }
   return response.status === 204 ? (undefined as T) : response.json();
 }

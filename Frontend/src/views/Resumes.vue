@@ -23,6 +23,8 @@ import {
   download,
   date,
 } from "../api";
+import { draftFor, draftsFor, rememberDraft, clearDraft } from "../drafts";
+import DocumentImportPreview from "../components/DocumentImportPreview.vue";
 import ResumePreview from "../components/ResumePreview.vue";
 import VersionComparison from "../components/VersionComparison.vue";
 import Modal from "../components/Modal.vue";
@@ -42,19 +44,51 @@ const list = ref<any[]>([]),
   comparing = ref(false),
   renameOpen = ref(false),
   renameTitle = ref(""),
-  deleteOpen = ref(false);
+  deleteOpen = ref(false),
+  recovery = ref(""),
+  editingRevision = ref(1),
+  importPreview = ref<any>(null),
+  choosing = ref(false);
+const owner = state.user.id;
+let hydrating = false;
+function persistDraft() {
+  if (hydrating || !selected.value || !content.value) return;
+  if (dirty.value) {
+    if (
+      !rememberDraft({
+        owner,
+        document: selected.value.id,
+        revision: editingRevision.value,
+        content: JSON.parse(JSON.stringify(content.value)),
+        updated: Date.now(),
+      })
+    )
+      recovery.value =
+        "Черновик сохранён только в памяти этого окна: хранилище вкладки недоступно. Повторный вход сохранит текст, но перед перезагрузкой скопируйте важные сведения.";
+  } else clearDraft(owner, selected.value.id);
+}
+
 const dirty = computed(
   () => !!content.value && JSON.stringify(content.value) !== baseline.value,
 );
 import { watch } from "vue";
+watch(content, persistDraft, { deep: true });
 watch(dirty, (value) => (state.hasUnsavedChanges = value), { immediate: true });
 function mayDiscard() {
-  return (
-    !dirty.value ||
-    window.confirm(
+  if (!dirty.value) return true;
+  if (
+    !window.confirm(
       "В резюме есть несохранённые изменения. Продолжить без сохранения?",
     )
-  );
+  )
+    return false;
+  if (selected.value) clearDraft(owner, selected.value.id);
+  return true;
+}
+async function discardRecovered() {
+  if (!mayDiscard()) return;
+  clearDraft(owner, selected.value.id);
+  await choose(selected.value.id, true, false);
 }
 function preventUnload(e: BeforeUnloadEvent) {
   if (dirty.value) {
@@ -79,22 +113,45 @@ const skillText = computed({
 async function load() {
   list.value = await api("/resumes");
 }
-async function choose(id: string, force = false) {
-  if (!force && (selected.value?.id === id || !mayDiscard())) return;
+async function choose(id: string, force = false, recover = true) {
+  if (
+    !force &&
+    (busy.value || choosing.value || selected.value?.id === id || !mayDiscard())
+  )
+    return;
+  choosing.value = true;
   try {
-    selected.value = await api("/resumes/" + id);
-    content.value = JSON.parse(JSON.stringify(selected.value.current.content));
-    baseline.value = JSON.stringify(content.value);
+    const detail = await api("/resumes/" + id);
+    hydrating = true;
+    selected.value = detail;
+    baseline.value = JSON.stringify(detail.current.content);
+    editingRevision.value = detail.revision;
+    const draft = recover ? draftFor(owner, id) : null;
+    content.value = draft
+      ? JSON.parse(JSON.stringify(draft.content))
+      : JSON.parse(baseline.value);
+    if (draft) editingRevision.value = draft.revision;
+    recovery.value = draft
+      ? draft.revision === detail.revision
+        ? "Восстановлен несохранённый черновик этой вкладки. Проверьте и сохраните его."
+        : "Черновик восстановлен, но сохранённая версия уже изменилась. Он не перезапишет новую версию: сравните сведения перед сохранением."
+      : "";
     imported.value = "";
     tab.value = "edit";
   } catch (e) {
     notify((e as Error).message, true);
+  } finally {
+    hydrating = false;
+    choosing.value = false;
   }
 }
 onMounted(async () => {
   try {
     await load();
-    if (list.value.length) await choose(list.value[0].id);
+    const draft = draftsFor(owner).find((d) =>
+      list.value.some((r) => r.id === d.document),
+    );
+    if (list.value.length) await choose(draft?.document || list.value[0].id);
   } catch (e) {
     loadError.value = (e as Error).message;
   } finally {
@@ -156,14 +213,19 @@ async function removeResume() {
   }
 }
 async function save() {
+  if (!dirty.value || choosing.value) return;
+  const documentId = selected.value.id;
+  persistDraft();
   busy.value = true;
   try {
-    await post("/resumes/" + selected.value.id + "/versions", {
+    await post("/resumes/" + documentId + "/versions", {
       content: content.value,
       label: "Изменение в редакторе",
-      expected_revision: selected.value.revision,
+      expected_revision: editingRevision.value,
     });
-    await choose(selected.value.id, true);
+    clearDraft(owner, documentId);
+    if (selected.value?.id === documentId)
+      await choose(documentId, true, false);
     await load();
     notify("Сохранена новая версия резюме");
   } catch (e) {
@@ -190,7 +252,8 @@ async function restore(v: any) {
       label: "Восстановление версии " + v.revision,
       expected_revision: selected.value.revision,
     });
-    await choose(selected.value.id, true);
+    clearDraft(owner, selected.value.id);
+    await choose(selected.value.id, true, false);
     notify("Создана новая версия на основе выбранной");
   } catch (e) {
     notify((e as Error).message, true);
@@ -208,13 +271,36 @@ async function extract(e: Event) {
     form.append("file", file);
     const r = await api("/documents/extract", { method: "POST", body: form });
     imported.value = r.text;
-    notify("Текст извлечён. Проверьте его перед переносом в разделы.");
+    importPreview.value = {
+      text: r.text,
+      warnings: r.warnings || [],
+      preview: r.preview || {
+        name: "",
+        role: "",
+        email: "",
+        phone: "",
+        city: "",
+        summary: "",
+        skills: [],
+        facts: [],
+        education: "",
+      },
+    };
   } catch (e) {
     notify((e as Error).message, true);
   } finally {
     extracting.value = false;
     input.value = "";
   }
+}
+function applyImport(value: { fields: string[]; content: any }) {
+  for (const field of value.fields)
+    content.value[field] = JSON.parse(JSON.stringify(value.content[field]));
+  importPreview.value = null;
+  persistDraft();
+  notify(
+    "Выбранные поля перенесены в редактор. Проверьте и сохраните новую версию.",
+  );
 }
 </script>
 <template>
@@ -236,11 +322,18 @@ async function extract(e: Event) {
     <p v-else-if="loadError" class="error-text" role="alert">
       {{ loadError }} Перезагрузите страницу, чтобы повторить попытку.
     </p>
+    <div v-if="recovery" class="notice inline-status" role="status">
+      <p>{{ recovery }}</p>
+      <button class="text-link" @click="discardRecovered">
+        Загрузить сохранённую версию
+      </button>
+    </div>
     <div class="resume-tabs">
       <button
         v-for="r in list"
         :key="r.id"
         class="resume-tab"
+        :disabled="choosing || busy"
         :class="{ active: selected?.id === r.id }"
         @click="choose(r.id)"
       >
@@ -302,7 +395,7 @@ async function extract(e: Event) {
           ><button
             v-if="tab === 'edit'"
             class="btn primary small"
-            :disabled="busy || !dirty"
+            :disabled="busy || choosing || !dirty"
             @click="save"
           >
             <Save :size="16" />{{ busy ? "Сохраняем…" : "Сохранить версию" }}
@@ -311,140 +404,142 @@ async function extract(e: Event) {
       </div>
       <div v-if="tab === 'edit'" class="editor-grid">
         <form class="panel editor-form" @submit.prevent="save">
-          <div class="section-head">
-            <h2>Основная информация</h2>
-            <span class="tag">v{{ selected.revision }}</span>
-          </div>
-          <div class="form-grid">
-            <label
-              >Имя и фамилия<input
-                v-model="content.name"
-                maxlength="150"
-                placeholder="Александр Смирнов" /></label
-            ><label
-              >Целевая должность<input
-                v-model="content.role"
-                maxlength="150"
-                placeholder="Например, специалист по закупкам" /></label
-            ><label
-              >Почта<input
-                v-model="content.email"
-                maxlength="254"
-                placeholder="you@example.com" /></label
-            ><label
-              >Телефон<input
-                v-model="content.phone"
-                maxlength="60"
-                placeholder="+7 …" /></label
-            ><label class="span-2"
-              >Город и формат работы<input
-                v-model="content.city"
-                maxlength="120"
-                placeholder="Москва · удалённо"
-            /></label>
-          </div>
-          <label
-            >О себе<textarea
-              v-model="content.summary"
-              rows="4"
-              maxlength="4000"
-              placeholder="На каких задачах специализируетесь? Чем хотите заниматься?"
-            ></textarea></label
-          ><label
-            >Навыки через запятую<input
-              v-model="skillText"
-              placeholder="Переговоры, Excel, управление проектами"
-          /></label>
-          <div class="form-section-title">
-            <h2>Опыт и проекты</h2>
-            <button type="button" class="text-link" @click="addFact">
-              <Plus :size="16" />Добавить
-            </button>
-          </div>
-          <div v-if="!content.facts.length" class="soft-empty">
-            Учебные и личные проекты тоже подходят. Опишите реальные задачи и
-            свой вклад.
-          </div>
-          <div
-            v-for="(f, index) in content.facts"
-            :key="f.id"
-            class="fact-form"
-          >
-            <div class="fact-head">
-              <span>ЗАПИСЬ {{ Number(index) + 1 }}</span
-              ><button
-                type="button"
-                class="icon-btn danger"
-                aria-label="Удалить запись опыта"
-                @click="content.facts.splice(index, 1)"
-              >
-                <Trash2 :size="16" />
-              </button>
+          <fieldset :disabled="choosing || busy">
+            <div class="section-head">
+              <h2>Основная информация</h2>
+              <span class="tag">v{{ selected.revision }}</span>
             </div>
-            <label
-              >Название проекта или должность<input
-                v-model="f.title"
-                required
-                maxlength="200"
-                placeholder="Должность или название проекта"
-            /></label>
             <div class="form-grid">
               <label
-                >Организация<input
-                  v-model="f.organization"
-                  maxlength="200"
-                  placeholder="Компания или личный проект" /></label
+                >Имя и фамилия<input
+                  v-model="content.name"
+                  maxlength="150"
+                  placeholder="Александр Смирнов" /></label
               ><label
-                >Период<input
-                  v-model="f.period"
-                  maxlength="100"
-                  placeholder="2025 — настоящее время"
+                >Целевая должность<input
+                  v-model="content.role"
+                  maxlength="150"
+                  placeholder="Например, специалист по закупкам" /></label
+              ><label
+                >Почта<input
+                  v-model="content.email"
+                  maxlength="254"
+                  placeholder="you@example.com" /></label
+              ><label
+                >Телефон<input
+                  v-model="content.phone"
+                  maxlength="60"
+                  placeholder="+7 …" /></label
+              ><label class="span-2"
+                >Город и формат работы<input
+                  v-model="content.city"
+                  maxlength="120"
+                  placeholder="Москва · удалённо"
               /></label>
             </div>
             <label
-              >Задачи и результаты<textarea
-                v-model="f.description"
-                required
-                rows="5"
+              >О себе<textarea
+                v-model="content.summary"
+                rows="4"
                 maxlength="4000"
-                placeholder="Что вы сделали, с помощью каких инструментов и с каким результатом?"
+                placeholder="На каких задачах специализируетесь? Чем хотите заниматься?"
               ></textarea></label
-            ><small class="muted"
-              >Не добавляйте метрики, которые не можете подтвердить.</small
-            >
-          </div>
-          <label
-            >Образование<textarea
-              v-model="content.education"
-              rows="3"
-              maxlength="3000"
-              placeholder="Вуз, направление, годы обучения"
-            ></textarea>
-          </label>
-          <div class="import-box">
-            <Upload :size="20" />
-            <div>
-              <strong>Уже есть готовый документ?</strong>
-              <p>
-                Извлеките текст из PDF, DOCX или TXT и перенесите нужные
-                сведения в поля.
-              </p>
-              <label class="text-link upload-link"
-                >{{ extracting ? "Читаем документ…" : "Выбрать файл до 5 МБ"
-                }}<input
-                  type="file"
-                  accept=".pdf,.docx,.txt"
-                  @change="extract"
-                  :disabled="extracting"
-                  hidden
-              /></label>
+            ><label
+              >Навыки через запятую<input
+                v-model="skillText"
+                placeholder="Переговоры, Excel, управление проектами"
+            /></label>
+            <div class="form-section-title">
+              <h2>Опыт и проекты</h2>
+              <button type="button" class="text-link" @click="addFact">
+                <Plus :size="16" />Добавить
+              </button>
             </div>
-          </div>
-          <label v-if="imported"
-            >Текст из документа<textarea v-model="imported" rows="8" /></label
-          ><button class="btn primary" :disabled="busy">
-            <Save :size="17" />Сохранить новую версию
-          </button>
+            <div v-if="!content.facts.length" class="soft-empty">
+              Учебные и личные проекты тоже подходят. Опишите реальные задачи и
+              свой вклад.
+            </div>
+            <div
+              v-for="(f, index) in content.facts"
+              :key="f.id"
+              class="fact-form"
+            >
+              <div class="fact-head">
+                <span>ЗАПИСЬ {{ Number(index) + 1 }}</span
+                ><button
+                  type="button"
+                  class="icon-btn danger"
+                  aria-label="Удалить запись опыта"
+                  @click="content.facts.splice(index, 1)"
+                >
+                  <Trash2 :size="16" />
+                </button>
+              </div>
+              <label
+                >Название проекта или должность<input
+                  v-model="f.title"
+                  required
+                  maxlength="200"
+                  placeholder="Должность или название проекта"
+              /></label>
+              <div class="form-grid">
+                <label
+                  >Организация<input
+                    v-model="f.organization"
+                    maxlength="200"
+                    placeholder="Компания или личный проект" /></label
+                ><label
+                  >Период<input
+                    v-model="f.period"
+                    maxlength="100"
+                    placeholder="2025 — настоящее время"
+                /></label>
+              </div>
+              <label
+                >Задачи и результаты<textarea
+                  v-model="f.description"
+                  required
+                  rows="5"
+                  maxlength="4000"
+                  placeholder="Что вы сделали, с помощью каких инструментов и с каким результатом?"
+                ></textarea></label
+              ><small class="muted"
+                >Не добавляйте метрики, которые не можете подтвердить.</small
+              >
+            </div>
+            <label
+              >Образование<textarea
+                v-model="content.education"
+                rows="3"
+                maxlength="3000"
+                placeholder="Вуз, направление, годы обучения"
+              ></textarea>
+            </label>
+            <div class="import-box">
+              <Upload :size="20" />
+              <div>
+                <strong>Уже есть готовый документ?</strong>
+                <p>
+                  Извлеките текст из PDF, DOCX или TXT и перенесите нужные
+                  сведения в поля.
+                </p>
+                <label class="text-link upload-link"
+                  >{{ extracting ? "Читаем документ…" : "Выбрать файл до 5 МБ"
+                  }}<input
+                    type="file"
+                    accept=".pdf,.docx,.txt"
+                    @change="extract"
+                    :disabled="extracting"
+                    hidden
+                /></label>
+              </div>
+            </div>
+            <label v-if="imported"
+              >Текст из документа<textarea v-model="imported" rows="8" /></label
+            ><button class="btn primary" :disabled="busy">
+              <Save :size="17" />Сохранить новую версию
+            </button>
+          </fieldset>
         </form>
         <aside class="preview-column">
           <p class="preview-label">
@@ -519,6 +614,19 @@ async function extract(e: Event) {
       wide
       @close="history = null"
       ><div class="modal-body"><ResumePreview :content="history.content" /></div
+    ></Modal>
+    <Modal
+      v-if="importPreview"
+      title="Проверка полей документа"
+      wide
+      @close="importPreview = null"
+      ><div class="modal-body">
+        <DocumentImportPreview
+          :preview="importPreview.preview"
+          :text="importPreview.text"
+          :warnings="importPreview.warnings"
+          @apply="applyImport"
+        /></div
     ></Modal>
     <Modal v-if="renameOpen" title="Название резюме" @close="renameOpen = false"
       ><form class="modal-body" @submit.prevent="rename">

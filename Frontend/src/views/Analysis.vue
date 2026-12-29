@@ -15,7 +15,8 @@ import {
   Download,
   RotateCcw,
 } from "lucide-vue-next";
-import { state, api, post, notify, download, date } from "../api";
+import { state, ApiError, api, post, notify, download, date } from "../api";
+import ResumePreview from "../components/ResumePreview.vue";
 import Modal from "../components/Modal.vue";
 const route = useRoute(),
   router = useRouter();
@@ -34,7 +35,16 @@ const resumes = ref<any[]>([]),
   detail = ref<any>(null),
   saving = ref(false),
   loading = ref(true),
-  loadError = ref("");
+  loadError = ref(""),
+  historyVersion = ref<any>(null),
+  applicationVersion = ref<any>(null),
+  historyLoading = ref(false),
+  historyDocument = ref(false),
+  externalConsent = ref(false),
+  formRevision = ref<number | undefined>(),
+  vacancyConflict = ref(false);
+let historyRequest = 0,
+  resumeRequest = 0;
 const blankVacancy = () => ({
   company: "",
   title: "",
@@ -54,6 +64,37 @@ const running = computed(() =>
   ["queued", "processing"].includes(analysis.value?.status),
 );
 const result = computed(() => analysis.value?.result);
+const paidAnalysis = computed(
+  () => state.meta?.analysis_provider === "deepseek",
+);
+const hhBlocked = computed(() => {
+  if (!paidAnalysis.value || !vacancy.value) return false;
+  if (vacancy.value.source === "hh_api") return true;
+  try {
+    const host = new URL(vacancy.value.url).hostname.toLowerCase();
+    return host === "hh.ru" || host.endsWith(".hh.ru");
+  } catch {
+    return false;
+  }
+});
+const canApply = computed(
+  () =>
+    !!resume.value &&
+    !!analysis.value &&
+    resume.value.current.id === analysis.value.version_id,
+);
+function resetAnalysis() {
+  historyRequest++;
+  analysis.value = null;
+  selected.value = [];
+  sourceContent.value = null;
+  historyVersion.value = null;
+  applicationVersion.value = null;
+  externalConsent.value = false;
+  historyLoading.value = false;
+  clearTimeout(timer);
+}
+
 const trialAnalysis = computed(() =>
   ["demo", "stub"].includes(
     result.value?.provider || state.meta?.analysis_provider,
@@ -85,19 +126,24 @@ onUnmounted(() => {
   clearTimeout(timer);
 });
 async function selectResume() {
+  resetAnalysis();
+  const request = ++resumeRequest;
+  resume.value = null;
   if (!resumeId.value) return;
   try {
-    resume.value = await api("/resumes/" + resumeId.value);
-    analysis.value = null;
-    clearTimeout(timer);
+    const head = await api("/resumes/" + resumeId.value);
+    if (request === resumeRequest) {
+      resume.value = head;
+      applicationVersion.value = head.current;
+    }
   } catch (e) {
     notify((e as Error).message, true);
   }
 }
 function selectVacancy(id: string) {
+  resetAnalysis();
   vacancyId.value = id;
-  analysis.value = null;
-  clearTimeout(timer);
+  applicationVersion.value = resume.value?.current || null;
 }
 async function poll(id: string) {
   try {
@@ -112,9 +158,17 @@ async function poll(id: string) {
   }
 }
 async function run() {
-  if (!resume.value || !vacancy.value) return;
+  if (
+    !resume.value ||
+    !vacancy.value ||
+    hhBlocked.value ||
+    (paidAnalysis.value && !externalConsent.value)
+  )
+    return;
   busy.value = true;
   selected.value = [];
+  historyVersion.value = resume.value.current;
+  applicationVersion.value = resume.value.current;
   sourceContent.value = structuredClone(
     JSON.parse(JSON.stringify(resume.value.current.content)),
   );
@@ -122,26 +176,51 @@ async function run() {
     analysis.value = await post("/analyses", {
       version_id: resume.value.current.id,
       vacancy_id: vacancyId.value,
+      external_processing_consent: paidAnalysis.value && externalConsent.value,
     });
     poll(analysis.value.id);
   } catch (e) {
     notify((e as Error).message, true);
   } finally {
     busy.value = false;
+    externalConsent.value = false;
   }
 }
 async function openHistory(a: any) {
-  clearTimeout(timer);
-  analysis.value = a;
-  selected.value = [];
-  vacancyId.value = a.vacancy_id;
-  const v = await api("/versions/" + a.version_id);
-  sourceContent.value = v.content;
-  resumeId.value = v.resume_id;
-  resume.value = await api("/resumes/" + resumeId.value);
-  if (["queued", "processing"].includes(a.status)) poll(a.id);
+  resetAnalysis();
+  resumeRequest++;
+  const request = historyRequest;
+  resume.value = null;
+  resumeId.value = "";
+  historyLoading.value = true;
+  try {
+    const record = await api("/analyses/" + a.id);
+    const version = await api("/versions/" + record.version_id);
+    let head = null;
+    try {
+      head = await api("/resumes/" + version.resume_id);
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404)) throw e;
+    }
+    if (request !== historyRequest || !alive) return;
+    analysis.value = record;
+    historyVersion.value = version;
+    applicationVersion.value = version;
+    sourceContent.value = version.content;
+    vacancyId.value = record.vacancy_id;
+    resume.value = head;
+    resumeId.value = head?.id || "";
+    if (["queued", "processing"].includes(record.status)) poll(record.id);
+  } catch (e) {
+    if (request === historyRequest) notify((e as Error).message, true);
+  } finally {
+    if (request === historyRequest) historyLoading.value = false;
+  }
 }
 function editVacancy(v?: any) {
+  if (v?.source === "hh_api") return;
+  formRevision.value = v?.row_revision;
+  vacancyConflict.value = false;
   editing.value = v?.id || "";
   vacancyForm.value = v
     ? {
@@ -162,7 +241,10 @@ async function saveVacancy() {
       editing.value ? "/vacancies/" + editing.value : "/vacancies",
       {
         method: editing.value ? "PUT" : "POST",
-        body: JSON.stringify(vacancyForm.value),
+        body: JSON.stringify({
+          ...vacancyForm.value,
+          ...(editing.value ? { expected_revision: formRevision.value } : {}),
+        }),
       },
     );
     vacancies.value = await api("/vacancies");
@@ -170,12 +252,14 @@ async function saveVacancy() {
     vacancyModal.value = false;
     notify("Вакансия сохранена");
   } catch (e) {
+    if (e instanceof ApiError && e.status === 409) vacancyConflict.value = true;
     notify((e as Error).message, true);
   } finally {
     saving.value = false;
   }
 }
 async function apply() {
+  if (!canApply.value) return;
   appBusy.value = true;
   try {
     await post("/analyses/" + analysis.value.id + "/apply", {
@@ -183,6 +267,7 @@ async function apply() {
       expected_revision: resume.value.revision,
     });
     resume.value = await api("/resumes/" + resumeId.value);
+    applicationVersion.value = resume.value.current;
     selected.value = [];
     notify("Создана адаптированная версия. Она выбрана для нового отклика.");
   } catch (e) {
@@ -192,11 +277,12 @@ async function apply() {
   }
 }
 async function createApplication() {
+  if (!applicationVersion.value || !vacancy.value) return;
   appBusy.value = true;
   try {
     const created = await post("/applications", {
       vacancy_id: vacancyId.value,
-      version_id: resume.value.current.id,
+      version_id: applicationVersion.value.id,
       note: "",
     });
     notify("Карточка отклика создана");
@@ -326,13 +412,34 @@ const matchLabels: Record<string, string> = {
               </select></label
             ><button
               class="btn primary"
-              :disabled="!resume || !vacancy || busy || running"
+              :disabled="
+                !resume ||
+                !vacancy ||
+                busy ||
+                running ||
+                historyLoading ||
+                hhBlocked ||
+                (paidAnalysis && !externalConsent)
+              "
               @click="run"
             >
               <ScanLine :size="17" />{{
                 running ? "Анализируем…" : "Разобрать вакансию"
               }}
             </button>
+          </div>
+          <p v-if="hhBlocked" class="notice inline-status">
+            Описание с hh.ru нельзя передавать внешнему ИИ-провайдеру. Вакансию
+            можно сохранить и вести отклик без внешнего анализа.
+          </p>
+          <div v-else-if="paidAnalysis" class="notice inline-status">
+            <label class="check-label"
+              ><input v-model="externalConsent" type="checkbox" />Разрешаю
+              отправить DeepSeek текст опыта, навыки, должность, раздел «О себе»
+              и описание вакансии для этого анализа. Контактные поля не
+              передаются, но свободный текст может содержать персональные
+              данные. Проверьте его перед отправкой.</label
+            >
           </div>
           <p v-if="!resumes.length" class="inline-hint">
             Сначала <RouterLink to="/resumes">создайте резюме</RouterLink> с
@@ -349,6 +456,33 @@ const matchLabels: Record<string, string> = {
             <button class="text-link" @click="detail = vacancy">
               Описание <ArrowRight :size="15" />
             </button>
+          </div>
+        </section>
+        <section v-if="historyLoading" class="panel empty-state">
+          <p>Загружаем сохранённые документы разбора…</p>
+        </section>
+        <section v-if="analysis && historyVersion" class="notice inline-status">
+          <div>
+            <p>
+              Разбор относится к версии v{{ historyVersion.revision }} и
+              сохранённому описанию «{{ analysis.vacancy_snapshot.title }}» ({{
+                analysis.vacancy_snapshot.company
+              }}).
+              {{
+                !resume
+                  ? "Рабочее резюме скрыто; доступна его сохранённая редакция."
+                  : ""
+              }}
+            </p>
+            <button class="text-link" @click="historyDocument = true">
+              Посмотреть исходное резюме
+            </button>
+            <details class="evidence">
+              <summary>Описание вакансии на момент анализа</summary>
+              <p class="preserve">
+                {{ analysis.vacancy_snapshot.description }}
+              </p>
+            </details>
           </div>
         </section>
         <section v-if="running" class="panel empty-state">
@@ -488,16 +622,12 @@ const matchLabels: Record<string, string> = {
             <div v-if="result.suggestions.length" class="panel-actions">
               <button
                 class="btn primary"
-                :disabled="
-                  !selected.length ||
-                  appBusy ||
-                  resume.current.id !== analysis.version_id
-                "
+                :disabled="!selected.length || appBusy || !canApply"
                 @click="apply"
               >
                 <Check :size="17" />Применить выбранное</button
               ><span class="fine-print">{{
-                resume.current.id !== analysis.version_id
+                !canApply
                   ? "Резюме изменено. Для новых правок запустите анализ повторно."
                   : "Только после вашего подтверждения"
               }}</span>
@@ -525,19 +655,22 @@ const matchLabels: Record<string, string> = {
             <div>
               <h2>Готовы к следующему шагу?</h2>
               <p>
-                Для карточки выбрана версия v{{ resume.revision }}. Отправку
-                работодателю вы выполняете самостоятельно.
+                Для карточки выбрана версия v{{ applicationVersion?.revision }}.
+                Сохранится текущее описание вакансии. Отправку работодателю вы
+                выполняете самостоятельно.
               </p>
             </div>
             <div class="button-row">
               <button
                 class="btn secondary"
-                @click="download('/versions/' + resume.current.id + '/export')"
+                @click="
+                  download('/versions/' + applicationVersion.id + '/export')
+                "
               >
                 <Download :size="16" />Скачать</button
               ><button
                 class="btn primary"
-                :disabled="appBusy"
+                :disabled="appBusy || !applicationVersion || !vacancy"
                 @click="createApplication"
               >
                 <Plus :size="17" />Создать карточку отклика
@@ -565,6 +698,11 @@ const matchLabels: Record<string, string> = {
       wide
       @close="vacancyModal = false"
       ><form class="modal-body" @submit.prevent="saveVacancy">
+        <p v-if="vacancyConflict" class="notice" role="alert">
+          Вакансия изменилась в другой вкладке. Введённый текст оставлен в
+          форме. Закройте форму и заново откройте актуальную вакансию в разделе
+          «Вакансии», сохранив нужные правки.
+        </p>
         <div class="form-grid">
           <label
             >Компания<input
@@ -629,6 +767,7 @@ const matchLabels: Record<string, string> = {
             >Источник</a
           ><button
             class="btn primary"
+            :disabled="detail.source === 'hh_api'"
             @click="
               editVacancy(detail);
               detail = null;
@@ -639,5 +778,12 @@ const matchLabels: Record<string, string> = {
         </div>
       </div></Modal
     >
+    <Modal
+      v-if="historyDocument && sourceContent"
+      title="Резюме на момент анализа"
+      wide
+      @close="historyDocument = false"
+      ><div class="modal-body"><ResumePreview :content="sourceContent" /></div
+    ></Modal>
   </div>
 </template>

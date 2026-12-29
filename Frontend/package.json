@@ -10,7 +10,9 @@
     "format": "prettier --write src",
     "test:ui": "node ../scripts/ui-smoke.cjs",
     "test:flow": "node ../scripts/ui-flow.cjs",
-    "test:workflows": "node tests/workflows.cjs"
+    "test:workflows": "node tests/workflows.cjs",
+    "test:audit": "node tests/audit-fixes.cjs",
+    "test:integration": "node tests/integration.cjs"
   },
   "dependencies": {
     "lucide-vue-next": "^0.468.0",

@@ -39,6 +39,8 @@ class UserRow(Base):
     email: Mapped[str] = mapped_column(String(254), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(150))
     password_hash: Mapped[str] = mapped_column(Text)
+    hh_agreement_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    hh_agreement_version: Mapped[str | None] = mapped_column(String(80), nullable=True)
 
 
 class AIUsageRow(Base):
@@ -47,6 +49,15 @@ class AIUsageRow(Base):
         ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
     day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    requests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
+class AIGlobalUsageRow(Base):
+    __tablename__ = "ai_global_daily_usage"
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    requests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     reserved: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
@@ -287,7 +298,18 @@ class SQLUserRepository:
 
     def get(self, user_id):
         row = self.session.get(UserRow, user_id)
-        return User(row.id, row.email, row.name, row.password_hash) if row else None
+        return (
+            User(
+                row.id,
+                row.email,
+                row.name,
+                row.password_hash,
+                row.hh_agreement_at,
+                row.hh_agreement_version,
+            )
+            if row
+            else None
+        )
 
     def by_email(self, email):
         row = self.session.scalar(select(UserRow).where(UserRow.email == email))
@@ -295,11 +317,26 @@ class SQLUserRepository:
 
     def add(self, user):
         self.session.add(
-            UserRow(id=user.id, email=user.email, name=user.name, password_hash=user.password_hash)
+            UserRow(
+                id=user.id,
+                email=user.email,
+                name=user.name,
+                password_hash=user.password_hash,
+                hh_agreement_at=user.hh_agreement_at,
+                hh_agreement_version=user.hh_agreement_version,
+            )
         )
 
     def save(self, user):
-        self.session.execute(update(UserRow).where(UserRow.id == user.id).values(name=user.name))
+        self.session.execute(
+            update(UserRow)
+            .where(UserRow.id == user.id)
+            .values(
+                name=user.name,
+                hh_agreement_at=user.hh_agreement_at,
+                hh_agreement_version=user.hh_agreement_version,
+            )
+        )
 
     def remove(self, user_id):
         for cls in reversed(list(TABLES.values())):

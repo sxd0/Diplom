@@ -101,7 +101,24 @@ def extract_text(filename: str, data: bytes) -> str:
         with zipfile.ZipFile(BytesIO(data)) as archive:
             if sum(f.file_size for f in archive.infolist()) > 30_000_000:
                 raise ValueError("Слишком большой распакованный документ")
-        return "\n".join(p.text for p in Document(BytesIO(data)).paragraphs)[:50000]
+        return "\n".join(docx_blocks(Document(BytesIO(data))))[:50000]
     if name.endswith(".txt"):
         return data.decode("utf-8-sig")[:50000]
     raise ValueError("Поддерживаются PDF с текстовым слоем, DOCX и UTF-8 TXT")
+
+
+def docx_blocks(container):
+    """Walk paragraphs and nested tables in source order; merged cells once."""
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    for block in container.iter_inner_content():
+        if isinstance(block, Paragraph):
+            yield block.text
+        elif isinstance(block, Table):
+            seen = set()
+            for row in block.rows:
+                for cell in row.cells:
+                    if cell._tc not in seen:
+                        seen.add(cell._tc)
+                        yield from docx_blocks(cell)

@@ -42,7 +42,9 @@ def test_parallel_admission_deduplicates_atomically(authenticated, environment, 
                 SQLUnitOfWork(session),
                 analysis_policy=SQLAnalysisPolicy(session, PaidGateway(), settings),
             )
-            return service.enqueue_analysis(owner, resume["current_version_id"], vacancy["id"]).id
+            return service.enqueue_analysis(
+                owner, resume["current_version_id"], vacancy["id"], True
+            ).id
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         ids = list(executor.map(enqueue, range(2)))
@@ -69,7 +71,7 @@ def test_parallel_budget_never_admits_more_than_limit(authenticated, environment
                 analysis_policy=SQLAnalysisPolicy(session, PaidGateway(), settings),
             )
             try:
-                service.enqueue_analysis(owner, resume["current_version_id"], vacancy_id)
+                service.enqueue_analysis(owner, resume["current_version_id"], vacancy_id, True)
                 return "accepted"
             except BudgetExceeded:
                 return "limited"
@@ -119,3 +121,49 @@ def test_parallel_workers_claim_each_job_once(authenticated, environment):
             )
             == 2
         )
+
+
+def test_global_budget_serializes_admission_across_owners(authenticated, environment, monkeypatch):
+    require_postgres(environment)
+    monkeypatch.setattr(settings, "deepseek_api_key", "test-only")
+    monkeypatch.setattr(settings, "ai_global_daily_token_limit", 1500)
+    first, vacancy = setup_documents(authenticated)
+    first_owner = authenticated.get("/api/auth/me").json()["id"]
+    from fastapi.testclient import TestClient
+
+    with TestClient(environment[0]) as other:
+        other.post(
+            "/api/auth/register",
+            json={"name": "Other", "email": "global@example.test", "password": "StrongPassword42!"},
+        )
+        second, other_vacancy = setup_documents(other)
+        second_owner = other.get("/api/auth/me").json()["id"]
+
+    def enqueue(args):
+        owner, version_id, vacancy_id = args
+        with environment[1]() as session:
+            service = CareerService(
+                SQLUnitOfWork(session),
+                analysis_policy=SQLAnalysisPolicy(session, PaidGateway(), settings),
+            )
+            try:
+                service.enqueue_analysis(owner, version_id, vacancy_id, True)
+                return "accepted"
+            except BudgetExceeded:
+                return "limited"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(
+            executor.map(
+                enqueue,
+                [
+                    (first_owner, first["current_version_id"], vacancy["id"]),
+                    (second_owner, second["current_version_id"], other_vacancy["id"]),
+                ],
+            )
+        )
+    assert sorted(results) == ["accepted", "limited"]
+    from app.infrastructure.database import AIGlobalUsageRow
+
+    with environment[1]() as session:
+        assert session.scalar(select(AIGlobalUsageRow)).reserved == 1000

@@ -16,7 +16,9 @@ import {
   Menu,
   X,
 } from "lucide-vue-next";
-import { state, api, post, notify } from "./api";
+import { clearResumeDrafts } from "./drafts";
+import { theme, setTheme, type Theme } from "./theme";
+import { state, api, post, notify, authenticated } from "./api";
 const route = useRoute(),
   loading = ref(true),
   busy = ref(false),
@@ -25,7 +27,8 @@ const route = useRoute(),
 const email = ref(""),
   password = ref(""),
   name = ref(""),
-  error = ref("");
+  error = ref(""),
+  hhAgreement = ref(false);
 const testAccess = import.meta.env.DEV;
 const links = [
   { to: "/", label: "Обзор", icon: LayoutDashboard },
@@ -37,7 +40,8 @@ const links = [
 onMounted(async () => {
   try {
     state.meta = await api("/meta");
-    state.user = await api("/auth/me").catch(() => null);
+    const user = await api("/auth/me").catch(() => null);
+    if (user) authenticated(user);
   } catch (e) {
     error.value =
       "Не удалось связаться с сервисом. Обновите страницу или попробуйте позже.";
@@ -49,16 +53,21 @@ async function login(demo = false) {
   busy.value = true;
   error.value = "";
   try {
-    state.user = await post(
+    const user = await post(
       register.value && !demo ? "/auth/register" : "/auth/login",
       demo
         ? { email: "demo@careerflow.local", password: "DemoCareer2026!" }
         : {
             email: email.value,
             password: password.value,
-            ...(register.value ? { name: name.value } : {}),
+            ...(register.value
+              ? { name: name.value, hh_agreement_accepted: hhAgreement.value }
+              : {}),
           },
     );
+    register.value = false;
+    authenticated(user);
+    password.value = "";
     notify(
       demo
         ? "Открыт демонстрационный аккаунт"
@@ -78,6 +87,7 @@ async function logout() {
     )
   )
     return;
+  clearResumeDrafts();
   try {
     await post("/auth/logout", {});
     state.user = null;
@@ -87,6 +97,17 @@ async function logout() {
 }
 </script>
 <template>
+  <label class="theme-switch"
+    >Тема<select
+      :value="theme"
+      aria-label="Тема оформления"
+      @change="setTheme(($event.target as HTMLSelectElement).value as Theme)"
+    >
+      <option value="system">Как в системе</option>
+      <option value="light">Светлая</option>
+      <option value="dark">Тёмная</option>
+    </select></label
+  >
   <div v-if="loading" class="boot">
     <span class="brand-mark">c<span>f</span></span>
     <p>Открываем рабочее пространство…</p>
@@ -145,6 +166,17 @@ async function logout() {
             :autocomplete="register ? 'new-password' : 'current-password'"
             placeholder="Не менее 10 символов"
         /></label>
+        <label v-if="register && state.meta?.hh_enabled" class="check-label"
+          ><input v-model="hhAgreement" type="checkbox" required />Принимаю
+          <a
+            href="https://hh.ru/account/agreement"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-link"
+            >соглашение об оказании услуг по содействию в трудоустройстве
+            (оферту) hh.ru</a
+          ></label
+        >
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
         <button class="btn primary full" :disabled="busy">
           {{

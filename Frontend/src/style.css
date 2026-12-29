@@ -2549,3 +2549,58 @@ em {
   grid-column: 1 / -1;
   margin: 0;
 }
+
+.theme-switch {
+  position: fixed;
+  top: 12px;
+  right: 24px;
+  z-index: 80;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 10px;
+}
+.theme-switch select {
+  width: 142px;
+  padding: 8px 10px;
+  font-size: 11px;
+}
+.topbar {
+  padding-right: 235px;
+}
+.import-preview-row {
+  padding: 15px 0;
+  border-bottom: 1px solid var(--line);
+}
+.import-preview-row > .check-label {
+  margin-bottom: 10px;
+}
+.import-preview-row > textarea,
+.import-preview-row > input {
+  margin-bottom: 0;
+}
+.inline-status {
+  margin: 12px 0;
+}
+@media (max-width: 700px) {
+  .theme-switch {
+    right: 12px;
+    gap: 0;
+    font-size: 0;
+  }
+  .theme-switch select {
+    width: 116px;
+  }
+  .topbar {
+    padding-right: 145px;
+  }
+}
+
+fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}

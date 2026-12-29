@@ -28,3 +28,25 @@ def test_inner_layers_do_not_import_outer_layers():
                 assert not any(n == p or n.startswith(p + ".") for n in names for p in prefixes), (
                     path
                 )
+
+
+def test_http_routes_do_not_access_storage_or_providers_directly():
+    import ast
+    from pathlib import Path
+
+    for path in Path("app/api/routers").glob("*.py"):
+        tree = ast.parse(path.read_text())
+        imports = [node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
+        assert not any(
+            name.startswith(
+                (
+                    "sqlalchemy",
+                    "httpx",
+                    "app.infrastructure",
+                    "app.infrastructure.database",
+                    "app.infrastructure.providers",
+                    "app.infrastructure.documents",
+                )
+            )
+            for name in imports
+        ), path

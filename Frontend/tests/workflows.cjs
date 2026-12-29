@@ -158,6 +158,7 @@ const user = { id: "user", name: "Мария Иванова", email: "maria@exam
       analysisRequests++;
       const r = resumes[0];
       analysisFixture = {
+        vacancy_snapshot: vacancies.find((v) => v.id === body().vacancy_id),
         id: "a1",
         status: "completed",
         version_id: r.current.id,

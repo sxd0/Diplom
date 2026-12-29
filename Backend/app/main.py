@@ -12,6 +12,9 @@ from app.domain.entities import (
     AuthenticationError,
     BudgetExceeded,
     DomainError,
+    ExternalRateLimit,
+    ExternalServiceUnavailable,
+    IntegrationNotConfigured,
     NotFound,
     PayloadTooLarge,
     RevisionConflict,
@@ -42,6 +45,9 @@ async def lifespan(app):
 
 
 def create_app():
+    from app.infrastructure.rate_limit import AuthRateLimiter
+
+    limiter = AuthRateLimiter()
     app = FastAPI(title="CareerFlow API", version="1.0.0", lifespan=lifespan)
     origins = [v.strip() for v in settings.cors_origins.split(",") if v.strip()]
     app.add_middleware(
@@ -54,6 +60,22 @@ def create_app():
 
     @app.middleware("http")
     async def secure_headers(request: Request, call_next):
+        if request.method == "POST" and request.url.path in {
+            "/api/auth/login",
+            "/api/auth/register",
+        }:
+            register = request.url.path.endswith("register")
+            wait = limiter.admit(
+                (request.client.host if request.client else "unknown", request.url.path),
+                settings.auth_register_limit if register else settings.auth_login_limit,
+                3600 if register else 300,
+            )
+            if wait:
+                return JSONResponse(
+                    {"detail": "Слишком много попыток. Повторите позже."},
+                    status_code=429,
+                    headers={"Retry-After": str(wait)},
+                )
         origin = request.headers.get("origin")
         if request.method not in {"GET", "HEAD", "OPTIONS"} and origin and origin not in origins:
             return JSONResponse({"detail": "Недопустимый источник запроса"}, status_code=403)
@@ -67,6 +89,9 @@ def create_app():
     async def domain_error(request, exc):
         return JSONResponse(
             {"detail": exc.message},
+            headers={"Retry-After": str(exc.retry_after)}
+            if isinstance(exc, ExternalRateLimit)
+            else None,
             status_code=next(
                 (
                     code
@@ -76,6 +101,9 @@ def create_app():
                         (RevisionConflict, 409),
                         (BudgetExceeded, 429),
                         (PayloadTooLarge, 413),
+                        (ExternalServiceUnavailable, 502),
+                        (ExternalRateLimit, 429),
+                        (IntegrationNotConfigured, 503),
                     )
                     if isinstance(exc, cls)
                 ),

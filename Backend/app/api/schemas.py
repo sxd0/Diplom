@@ -10,6 +10,7 @@ class Credentials(BaseModel):
 
 
 class Registration(Credentials):
+    hh_agreement_accepted: bool = False
     name: str = Field(min_length=2, max_length=150)
 
 
@@ -58,6 +59,8 @@ class ResumeUpdate(BaseModel):
 
 
 class VacancyInput(BaseModel):
+    source: Literal["manual", "hh_api"] = "manual"
+    preview_token: str | None = Field(default=None, max_length=3000)
     company: str = Field(min_length=1, max_length=150)
     title: str = Field(min_length=1, max_length=200)
     description: str = Field(min_length=20, max_length=14000)
@@ -73,7 +76,16 @@ class VacancyInput(BaseModel):
         return value
 
 
+class VacancyUpdate(VacancyInput):
+    expected_revision: int = Field(ge=1)
+
+
+class HHPreviewInput(BaseModel):
+    source: str = Field(min_length=1, max_length=2000)
+
+
 class AnalysisCreate(BaseModel):
+    external_processing_consent: bool = False
     version_id: str
     vacancy_id: str
 
@@ -90,6 +102,7 @@ class ApplicationCreate(BaseModel):
 
 
 class ApplicationUpdate(BaseModel):
+    expected_revision: int = Field(ge=1)
     status: Literal["saved", "applied", "interview", "offer", "rejected", "archived"] | None = None
     note: str | None = Field(default=None, max_length=5000)
     next_action_at: datetime | None = None
@@ -106,3 +119,7 @@ class ProfileUpdate(BaseModel):
 class ResumeRename(BaseModel):
     title: str = Field(min_length=1, max_length=150)
     expected_revision: int | None = Field(default=None, ge=1)
+
+
+class HHAgreementInput(BaseModel):
+    accepted: Literal[True]

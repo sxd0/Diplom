@@ -9,7 +9,7 @@ import {
   ArrowRight,
   Pencil,
 } from "lucide-vue-next";
-import { api, post, notify } from "../api";
+import { state, ApiError, api, post, notify } from "../api";
 import Modal from "../components/Modal.vue";
 const router = useRouter();
 const vacancies = ref<any[]>([]),
@@ -24,7 +24,15 @@ const selected = ref<any>(null),
   applicationOpen = ref(false),
   creating = ref(false),
   resumeId = ref(""),
-  note = ref("");
+  note = ref(""),
+  formRevision = ref<number | undefined>(),
+  conflict = ref(false),
+  hhOpen = ref(false),
+  hhSource = ref(""),
+  hhAgreement = ref(false),
+  hhBusy = ref(false),
+  hhError = ref(""),
+  importWarnings = ref<string[]>([]);
 const blank = () => ({
   company: "",
   title: "",
@@ -32,6 +40,8 @@ const blank = () => ({
   url: "",
   salary: "",
   location: "",
+  source: "manual",
+  preview_token: "",
 });
 const form = ref(blank());
 const filtered = computed(() =>
@@ -62,10 +72,17 @@ async function load() {
 }
 onMounted(load);
 function edit(v?: any) {
+  if (v?.source === "hh_api") return;
+  conflict.value = false;
+  importWarnings.value = [];
+  formRevision.value = v?.row_revision;
   editing.value = v?.id || "";
   form.value = v
     ? (Object.fromEntries(
-        Object.keys(blank()).map((k) => [k, v[k] || ""]),
+        Object.keys(blank()).map((k) => [
+          k,
+          v[k] ?? blank()[k as keyof ReturnType<typeof blank>],
+        ]),
       ) as ReturnType<typeof blank>)
     : blank();
   formOpen.value = true;
@@ -77,7 +94,10 @@ async function save() {
       editing.value ? "/vacancies/" + editing.value : "/vacancies",
       {
         method: editing.value ? "PUT" : "POST",
-        body: JSON.stringify(form.value),
+        body: JSON.stringify({
+          ...form.value,
+          ...(editing.value ? { expected_revision: formRevision.value } : {}),
+        }),
       },
     );
     selected.value = saved;
@@ -85,9 +105,54 @@ async function save() {
     await load();
     notify("Вакансия сохранена");
   } catch (e) {
+    if (e instanceof ApiError && e.status === 409) conflict.value = true;
     notify((e as Error).message, true);
   } finally {
     saving.value = false;
+  }
+}
+async function reloadForm() {
+  if (
+    !window.confirm(
+      "Заменить введённые значения актуальной сохранённой вакансией?",
+    )
+  )
+    return;
+  try {
+    const latest = (await api("/vacancies")).find(
+      (v: any) => v.id === editing.value,
+    );
+    if (latest) edit(latest);
+  } catch (e) {
+    notify((e as Error).message, true);
+  }
+}
+async function previewHH() {
+  hhBusy.value = true;
+  hhError.value = "";
+  try {
+    if (!state.user.hh_agreement_accepted)
+      state.user = await post("/auth/hh-agreement", {
+        accepted: hhAgreement.value,
+      });
+    const result = await post("/vacancies/import/hh-preview", {
+      source: hhSource.value.trim(),
+    });
+    editing.value = "";
+    formRevision.value = undefined;
+    conflict.value = false;
+    form.value = {
+      ...blank(),
+      ...result.vacancy,
+      preview_token: result.preview_token,
+    };
+    importWarnings.value = result.warnings || [];
+    hhOpen.value = false;
+    formOpen.value = true;
+  } catch (e) {
+    hhError.value = (e as Error).message;
+  } finally {
+    hhBusy.value = false;
   }
 }
 async function createApplication() {
@@ -123,10 +188,25 @@ async function createApplication() {
           Сохраните описание и выберите резюме для отклика. Анализ — по желанию.
         </p>
       </div>
-      <button class="btn primary" @click="edit()">
-        <Plus :size="18" />Добавить вакансию
-      </button>
+      <div class="button-row">
+        <button
+          class="btn secondary"
+          :disabled="!state.meta?.hh_enabled"
+          aria-describedby="hh-availability"
+          @click="
+            hhOpen = true;
+            hhError = '';
+          "
+        >
+          Импорт с hh.ru</button
+        ><button class="btn primary" @click="edit()">
+          <Plus :size="18" />Добавить вакансию
+        </button>
+      </div>
     </div>
+    <p v-if="!state.meta?.hh_enabled" id="hh-availability" class="fine-print">
+      Импорт hh.ru сейчас недоступен. Вакансию можно добавить вручную.
+    </p>
     <p v-if="loading" class="notice" role="status">Загружаем вакансии…</p>
     <div v-else-if="error" class="panel empty-state" role="alert">
       <p>{{ error }}</p>
@@ -183,6 +263,12 @@ async function createApplication() {
           <button
             class="icon-btn"
             aria-label="Изменить вакансию"
+            :disabled="selected.source === 'hh_api'"
+            :title="
+              selected.source === 'hh_api'
+                ? 'Описание из hh.ru доступно только для чтения'
+                : 'Изменить вакансию'
+            "
             @click="edit(selected)"
           >
             <Pencil :size="18" />
@@ -210,6 +296,10 @@ async function createApplication() {
             >Источник <ArrowRight :size="15"
           /></a>
         </div>
+        <p v-if="selected.source === 'hh_api'" class="fine-print">
+          Описание получено из hh.ru и доступно только для чтения. Ваши заметки
+          можно вести в карточке отклика.
+        </p>
         <h3>Описание вакансии</h3>
         <p class="preserve vacancy-description">{{ selected.description }}</p>
       </section>
@@ -220,52 +310,113 @@ async function createApplication() {
       wide
       @close="formOpen = false"
       ><form class="modal-body" @submit.prevent="save">
-        <div class="form-grid">
-          <label
-            >Компания<input
-              v-model="form.company"
-              required
-              maxlength="150"
-              placeholder="Название компании" /></label
-          ><label
-            >Должность<input
-              v-model="form.title"
-              required
-              maxlength="200"
-              placeholder="Например, специалист по закупкам" /></label
-          ><label
-            >Зарплата<input
-              v-model="form.salary"
-              maxlength="150"
-              placeholder="От 80 000 ₽" /></label
-          ><label
-            >Место и формат<input
-              v-model="form.location"
-              maxlength="150"
-              placeholder="Москва · удалённо"
-          /></label>
+        <div v-if="conflict" class="notice inline-status" role="alert">
+          <p>
+            Вакансия изменилась в другой вкладке. Введённый текст остаётся в
+            форме.
+          </p>
+          <button type="button" class="text-link" @click="reloadForm">
+            Загрузить сохранённую версию
+          </button>
         </div>
-        <label
-          >Ссылка на источник<input
-            v-model="form.url"
-            type="url"
-            maxlength="2000"
-            placeholder="https://…" /></label
-        ><label
-          >Полный текст вакансии<textarea
-            v-model="form.description"
-            required
-            minlength="20"
-            maxlength="14000"
-            rows="10"
-            placeholder="Задачи, требования и условия"
-          />
-        </label>
-        <p class="fine-print">
-          Скопируйте текст вручную: ссылка сохраняется как источник.
+        <div
+          v-for="warning in importWarnings"
+          :key="warning"
+          class="notice inline-status"
+        >
+          <p>{{ warning }}</p>
+        </div>
+        <p v-if="form.source === 'hh_api'" class="fine-print">
+          Предпросмотр hh.ru. Проверьте сведения перед сохранением. Описание
+          нельзя редактировать; до подтверждения запись не создаётся.
         </p>
+        <fieldset :disabled="form.source === 'hh_api'">
+          <div class="form-grid">
+            <label
+              >Компания<input
+                v-model="form.company"
+                required
+                maxlength="150"
+                placeholder="Название компании" /></label
+            ><label
+              >Должность<input
+                v-model="form.title"
+                required
+                maxlength="200"
+                placeholder="Например, специалист по закупкам" /></label
+            ><label
+              >Зарплата<input
+                v-model="form.salary"
+                maxlength="150"
+                placeholder="От 80 000 ₽" /></label
+            ><label
+              >Место и формат<input
+                v-model="form.location"
+                maxlength="150"
+                placeholder="Москва · удалённо"
+            /></label>
+          </div>
+          <label
+            >Ссылка на источник<input
+              v-model="form.url"
+              type="url"
+              maxlength="2000"
+              placeholder="https://…" /></label
+          ><label
+            >Полный текст вакансии<textarea
+              v-model="form.description"
+              required
+              minlength="20"
+              maxlength="14000"
+              rows="10"
+              placeholder="Задачи, требования и условия"
+            />
+          </label>
+          <p class="fine-print">
+            {{
+              form.source === "hh_api"
+                ? "Сведения сохранятся с указанием источника hh.ru."
+                : "Скопируйте текст вручную: ссылка сохраняется как источник."
+            }}
+          </p>
+        </fieldset>
         <button class="btn primary full" :disabled="saving">
           {{ saving ? "Сохраняем…" : "Сохранить вакансию" }}
+        </button>
+      </form></Modal
+    >
+    <Modal v-if="hhOpen" title="Импорт вакансии с hh.ru" @close="hhOpen = false"
+      ><form class="modal-body" @submit.prevent="previewHH">
+        <label
+          >Ссылка или номер вакансии hh.ru<input
+            v-model="hhSource"
+            required
+            maxlength="2000"
+            placeholder="https://hh.ru/vacancy/123456" /></label
+        ><label v-if="!state.user.hh_agreement_accepted" class="check-label"
+          ><input v-model="hhAgreement" type="checkbox" required />Принимаю
+          <a
+            href="https://hh.ru/account/agreement"
+            class="text-link"
+            target="_blank"
+            rel="noopener noreferrer"
+            >соглашение об оказании услуг по содействию в трудоустройстве
+            (оферту) hh.ru</a
+          ></label
+        >
+        <p class="fine-print">
+          Будет показан предварительный результат. Запись создаётся только после
+          отдельного подтверждения. Если источник недоступен, вакансию можно
+          добавить вручную.
+        </p>
+        <p v-if="hhError" class="error-text" role="alert">{{ hhError }}</p>
+        <button
+          class="btn primary full"
+          :disabled="
+            hhBusy || (!state.user.hh_agreement_accepted && !hhAgreement)
+          "
+        >
+          {{ hhBusy ? "Получаем сведения…" : "Показать сведения" }}
         </button>
       </form></Modal
     >

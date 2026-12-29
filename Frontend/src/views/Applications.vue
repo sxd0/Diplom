@@ -13,6 +13,7 @@ import {
   Save,
 } from "lucide-vue-next";
 import {
+  ApiError,
   api,
   post,
   patch,
@@ -36,7 +37,8 @@ const route = useRoute(),
   tab = ref("details"),
   busy = ref(false),
   loading = ref(true),
-  loadError = ref("");
+  loadError = ref(""),
+  conflict = ref(false);
 function eventLabel(text: string) {
   return text
     .split(" → ")
@@ -54,6 +56,7 @@ async function load() {
   apps.value = await api("/applications");
 }
 async function open(a: any) {
+  conflict.value = false;
   selected.value = structuredClone(JSON.parse(JSON.stringify(a)));
   note.value = a.note;
   next.value = a.next_action_at
@@ -93,6 +96,7 @@ async function save() {
   busy.value = true;
   try {
     const a = await patch("/applications/" + selected.value.id, {
+      expected_revision: selected.value.row_revision,
       status: selected.value.status,
       note: note.value,
       next_action_at: next.value ? new Date(next.value).toISOString() : null,
@@ -101,9 +105,26 @@ async function save() {
     await open(a);
     notify("Карточка обновлена");
   } catch (e) {
+    if (e instanceof ApiError && e.status === 409) conflict.value = true;
     notify((e as Error).message, true);
   } finally {
     busy.value = false;
+  }
+}
+async function reloadCard() {
+  if (
+    !window.confirm(
+      "Заменить введённые значения актуальной сохранённой карточкой?",
+    )
+  )
+    return;
+  try {
+    const id = selected.value.id;
+    await load();
+    const latest = apps.value.find((a) => a.id === id);
+    if (latest) await open(latest);
+  } catch (e) {
+    notify((e as Error).message, true);
   }
 }
 async function addEvent() {
@@ -244,7 +265,16 @@ async function addEvent() {
           </button>
         </div>
         <template v-if="tab === 'details'"
-          ><form @submit.prevent="save">
+          ><div v-if="conflict" class="notice inline-status" role="alert">
+            <p>
+              Карточка изменилась в другой вкладке. Ваши значения остаются в
+              форме.
+            </p>
+            <button class="text-link" @click="reloadCard">
+              Загрузить актуальную карточку
+            </button>
+          </div>
+          <form @submit.prevent="save">
             <div class="form-grid">
               <label
                 >Текущий этап<select v-model="selected.status">

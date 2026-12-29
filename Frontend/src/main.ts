@@ -8,6 +8,7 @@ import Applications from "./views/Applications.vue";
 import Vacancies from "./views/Vacancies.vue";
 import Settings from "./views/Settings.vue";
 import "./style.css";
+import "./theme.css";
 const router = createRouter({
   history: createWebHistory(),
   routes: [

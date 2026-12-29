@@ -58,13 +58,20 @@ def test_full_adaptation_and_snapshot_workflow(authenticated, environment):
         ).status_code
         == 201
     )
-    updated_job = {**DEMO_VACANCIES[0], "title": "Новая должность"}
+    updated_job = {
+        **DEMO_VACANCIES[0],
+        "title": "Новая должность",
+        "expected_revision": vacancy["row_revision"],
+    }
     assert c.put("/api/vacancies/" + vacancy["id"], json=updated_job).status_code == 200
     stored = c.get("/api/applications").json()[0]
     assert stored["resume_snapshot"] == snapshot
     assert stored["vacancy_snapshot"]["title"] == DEMO_VACANCIES[0]["title"]
     assert (
-        c.patch("/api/applications/" + app.json()["id"], json={"status": "interview"}).status_code
+        c.patch(
+            "/api/applications/" + app.json()["id"],
+            json={"status": "interview", "expected_revision": app.json()["row_revision"]},
+        ).status_code
         == 200
     )
     assert len(c.get("/api/applications/" + app.json()["id"] + "/events").json()) == 2

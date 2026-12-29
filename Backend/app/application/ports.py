@@ -12,6 +12,7 @@ from app.domain.entities import (
     ResumeVersion,
     User,
     Vacancy,
+    VacancyPreview,
 )
 
 
@@ -28,6 +29,14 @@ class UnitOfWork(Protocol):
 
 
 class AnalysisProvider(Protocol):
+    model: str
+    prompt_version: str
+    billable: bool
+    last_usage: int
+    request_started: bool
+
+    def reservation(self, content: dict, vacancy: dict) -> int: ...
+
     def analyze(self, content: dict, vacancy: dict) -> AnalysisResult: ...
 
 
@@ -68,6 +77,22 @@ class DocumentExtractor(Protocol):
 
 
 class AnalysisAdmission(Protocol):
+    @property
+    def requires_external_processing(self) -> bool: ...
+
     def prepare(
-        self, owner: str, version: ResumeVersion, vacancy: Vacancy
+        self,
+        owner: str,
+        version: ResumeVersion,
+        vacancy: Vacancy,
+        external_processing_consent: bool = False,
     ) -> tuple[Analysis | None, dict]: ...
+
+
+class VacancySource(Protocol):
+    def preview(self, source: str) -> "VacancyPreview": ...
+
+
+class PreviewProof(Protocol):
+    def issue(self, fields: dict) -> str: ...
+    def verify(self, fields: dict, token: str | None) -> bool: ...

@@ -8,6 +8,19 @@
       name="description"
       content="CareerFlow — резюме, вакансии и отклики в одном рабочем пространстве"
     />
+    <script>
+      try {
+        const preference = localStorage.getItem("careerflow.theme");
+        document.documentElement.dataset.theme =
+          preference === "dark" ||
+          (preference !== "light" &&
+            matchMedia("(prefers-color-scheme: dark)").matches)
+            ? "dark"
+            : "light";
+      } catch {
+        document.documentElement.dataset.theme = "light";
+      }
+    </script>
     <title>CareerFlow — пространство поиска работы</title>
   </head>
   <body>

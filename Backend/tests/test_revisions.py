@@ -61,7 +61,11 @@ def test_jwt_cookie_and_no_sessions_table(authenticated, environment):
 
 def test_cached_analysis_deduplicates_queue_and_results(authenticated, environment):
     resume, vacancy = setup_documents(authenticated)
-    body = {"version_id": resume["current_version_id"], "vacancy_id": vacancy["id"]}
+    body = {
+        "version_id": resume["current_version_id"],
+        "vacancy_id": vacancy["id"],
+        "external_processing_consent": True,
+    }
     first = authenticated.post("/api/analyses", json=body).json()
     second = authenticated.post("/api/analyses", json=body).json()
     assert first["id"] == second["id"]
@@ -71,7 +75,11 @@ def test_cached_analysis_deduplicates_queue_and_results(authenticated, environme
     assert not process_one(environment[1])
     authenticated.put(
         "/api/vacancies/" + vacancy["id"],
-        json={**vacancy, "description": vacancy["description"] + " Linux"},
+        json={
+            **vacancy,
+            "description": vacancy["description"] + " Linux",
+            "expected_revision": vacancy["row_revision"],
+        },
     )
     changed = authenticated.post("/api/analyses", json=body).json()
     assert changed["id"] != first["id"]
@@ -107,7 +115,11 @@ def test_daily_budget_reservation_and_actual_usage(authenticated, environment, m
     monkeypatch.setattr(settings, "ai_daily_token_limit", 1200)
     monkeypatch.setattr("app.api.dependencies.get_provider", lambda _: gateway)
     resume, vacancy = setup_documents(authenticated)
-    body = {"version_id": resume["current_version_id"], "vacancy_id": vacancy["id"]}
+    body = {
+        "version_id": resume["current_version_id"],
+        "vacancy_id": vacancy["id"],
+        "external_processing_consent": True,
+    }
     response = authenticated.post("/api/analyses", json=body)
     assert response.status_code == 202
     with environment[1]() as session:
@@ -115,7 +127,11 @@ def test_daily_budget_reservation_and_actual_usage(authenticated, environment, m
         assert usage.reserved == 1000 and usage.used == 0
     authenticated.put(
         "/api/vacancies/" + vacancy["id"],
-        json={**vacancy, "description": vacancy["description"] + " Linux"},
+        json={
+            **vacancy,
+            "description": vacancy["description"] + " Linux",
+            "expected_revision": vacancy["row_revision"],
+        },
     )
     assert authenticated.post("/api/analyses", json=body).status_code == 429
     assert process_one(environment[1], gateway)
